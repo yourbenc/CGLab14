@@ -220,7 +220,7 @@ uniform vec3 u_cameraPos;
 uniform vec3 u_baseColor;
 uniform vec3 u_specularColor;
 uniform float u_shininess;
-// 0 - Phong , 1 - Toon, 2 - third model
+// 0 - Phong, 1 - Toon, 2 - Minnaert
 uniform int u_shadingModel;
 
 // Light sources 
@@ -237,15 +237,36 @@ uniform float u_lightCosOuter[MAX_LIGHTS];
 // Direction to light i (L) and attenuation.
 bool computeLight(int i, vec3 worldPos, out vec3 L, out float attenuation)
 {
-    L = vec3(0.0, 1.0, 0.0);
-    attenuation = 1.0;
-
-    if (u_lightType[i] == 1)
+    int type = u_lightType[i];
+    if (type == 1)
     {
         L = normalize(-u_lightDir[i]);
+        attenuation = 1.0;
         return true;
     }
-    return false;
+    if (type != 0 && type != 2)
+        return false;
+
+    vec3 toLight = u_lightPos[i] - worldPos;
+    float distanceSquared = dot(toLight, toLight);
+    if (distanceSquared < 0.000001)
+        return false;
+
+    float distanceToLight = sqrt(distanceSquared);
+    L = toLight / distanceToLight;
+    attenuation = 1.0 / (1.0 + 0.22 * distanceToLight + 0.20 * distanceSquared);
+
+    if (type == 2)
+    {
+        float coneCos = dot(normalize(u_lightDir[i]), -L);
+        float outerCos = u_lightCosOuter[i];
+        if (coneCos <= outerCos)
+            return false;
+
+        float coneWidth = max(u_lightCosInner[i] - outerCos, 0.0001);
+        attenuation *= smoothstep(0.0, 1.0, (coneCos - outerCos) / coneWidth);
+    }
+    return true;
 }
 
 // Phong shading model
@@ -262,12 +283,28 @@ vec3 shadePhong(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specula
 
 vec3 shadeToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
 {
-    return shadePhong(N, V, L, radiance, albedo, specularColor, shininess);
+    float ndotl = max(dot(N, L), 0.0);
+    if (ndotl <= 0.0)
+        return vec3(0.0);
+
+    float tone = 0.3;
+    if (ndotl >= 0.5)
+        tone = 1.3;
+    else if (ndotl >= 0.2)
+        tone = 1.0;
+
+    float highlight = pow(max(dot(reflect(-L, N), V), 0.0), shininess);
+    return radiance * (albedo * tone + specularColor * step(0.5, highlight));
 }
 
 vec3 shadeOther(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
 {
-    return shadePhong(N, V, L, radiance, albedo, specularColor, shininess);
+    // Minnaert lunar shading.
+    const float k = 0.8;
+    float ndotl = clamp(dot(N, L), 0.0, 1.0);
+    float ndotv = clamp(dot(N, V), -1.0, 1.0);
+    float diffuse = pow(ndotl, 1.0 + k) * pow(1.0 - ndotv, 1.0 - k);
+    return radiance * albedo * diffuse;
 }
 
 vec3 shadeModel(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
@@ -308,11 +345,13 @@ void main()
 constexpr float pi = 3.14159265f;
 
 
-// Часть 1 использует только направленный (type = LightTypeDirectional).
 constexpr int MaxLights = 8;
 constexpr int LightTypePoint = 0;
 constexpr int LightTypeDirectional = 1;
 constexpr int LightTypeSpot = 2;
+constexpr int ShadingPhong = 0;
+constexpr int ShadingToon = 1;
+constexpr int ShadingMinnaert = 2;
 
 struct LightSource
 {
@@ -327,7 +366,7 @@ struct LightSource
 
 static void ApplyLights(GLuint program, const LightSource* lights, int lightCount)
 {
-    const int count = std::min(lightCount, MaxLights);
+    const int count = std::clamp(lightCount, 0, MaxLights);
 
     int types[MaxLights] = {};
     float positions[MaxLights][3] = {};
@@ -438,22 +477,22 @@ int main()
         float rotationY;   
         float scale;
         Material material;
-        int shadingModel;   // 0 - Phong, 1 - Toon, 2 - третья модель
+        int shadingModel;
         Model model;
     };
 
 
     SceneObject objects[] = {
         { "assets/moon.obj", "assets/moon.png", { 0.00f, 0.0f, 0.00f }, 0.00f, 0.550f,
-            { { 1.0f, 1.0f, 1.0f }, { 0.15f, 0.15f, 0.15f }, 8.0f }, 0, {} },
+            { { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f }, 1.0f }, ShadingMinnaert, {} },
         { "assets/keytruck.obj", "assets/keytruck.png", { -1.65f, 0.0f, -1.05f }, 0.55f, 0.225f,
-            { { 1.0f, 1.0f, 1.0f }, { 0.55f, 0.55f, 0.55f }, 24.0f }, 0, {} },
+            { { 0.88f, 0.86f, 0.82f }, { 0.30f, 0.30f, 0.30f }, 20.0f }, ShadingToon, {} },
         { "assets/motocompo.obj", "assets/motocompo.png", { 1.85f, 0.0f, -1.00f }, 0.65f, 0.02f,
-            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 32.0f }, 0, {} },
+            { { 1.0f, 1.0f, 1.0f }, { 0.38f, 0.38f, 0.38f }, 30.0f }, ShadingPhong, {} },
         { "assets/psx r32.obj", "assets/r32_pixel_art_texture.png", { 0.00f, 0.0f, 2.00f }, 1.35f, 0.40f,
-            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 48.0f }, 0, {} },
+            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 48.0f }, ShadingPhong, {} },
         { "assets/penguin.obj", "assets/penguin.png", { -0.05f, 1.85f, 0.15f }, 0.000f, 0.600f,
-            { { 1.0f, 1.0f, 1.0f }, { 0.40f, 0.40f, 0.40f }, 24.0f }, 0, {} }
+            { { 1.0f, 1.0f, 1.0f }, { 0.22f, 0.22f, 0.22f }, 16.0f }, ShadingToon, {} }
     };
 
     for (SceneObject& object : objects)
@@ -476,10 +515,19 @@ int main()
     float pitch = -std::atan2(eye[1], eye[2]);
     auto windowSize = window.getSize();
 
-  
+    // Направление задаёт, куда светит источник. Углы прожектора — полная ширина конуса.
     const LightSource lights[] = {
+        // Солнце освещает всю сцену.
         { LightTypeDirectional, { 0.0f, 0.0f, 0.0f }, { 0.35f, -1.0f, -0.45f },
-            { 1.0f, 0.98f, 0.92f }, 1.0f, 0.0f, 0.0f }
+            { 1.0f, 0.97f, 0.89f }, 0.65f, 0.0f, 0.0f },
+        // Фонарь направлен на пингвина и верхнюю часть луны.
+        { LightTypeSpot, { 2.4f, 4.2f, 2.8f }, { -2.45f, -2.0f, -2.65f },
+            { 0.72f, 0.84f, 1.0f }, 2.6f, 22.0f, 44.0f },
+        // Две лампы освещают ближайшие объекты с разных сторон.
+        { LightTypePoint, { -2.6f, 1.6f, 0.25f }, { 0.0f, 0.0f, 0.0f },
+            { 1.0f, 0.70f, 0.45f }, 1.0f, 0.0f, 0.0f },
+        { LightTypePoint, { 2.6f, 1.5f, 0.55f }, { 0.0f, 0.0f, 0.0f },
+            { 0.55f, 0.76f, 1.0f }, 1.55f, 0.0f, 0.0f }
     };
 
     glUseProgram(shaderProgram);
