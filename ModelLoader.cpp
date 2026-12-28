@@ -14,10 +14,16 @@ struct ObjTexCoord
     float u, v;
 };
 
+struct ObjNormal
+{
+    float x, y, z;
+};
+
 struct FaceVertexRef
 {
     int posIndex;
-    int texIndex;  
+    int texIndex;
+    int normalIndex;
 };
 
 static std::vector<std::string> SplitLine(const std::string& line)
@@ -53,6 +59,7 @@ LoadedModel LoadOBJ(const std::string& filepath)
 
     std::vector<ObjVertex> positions;
     std::vector<ObjTexCoord> texCoords;
+    std::vector<ObjNormal> normals;
     std::vector<std::vector<FaceVertexRef>> faces;
 
     std::ifstream file(filepath);
@@ -86,6 +93,14 @@ LoadedModel LoadOBJ(const std::string& filepath)
             t.v = std::stof(tokens[2]);
             texCoords.push_back(t);
         }
+        else if (tokens[0] == "vn" && tokens.size() >= 4)
+        {
+            ObjNormal n;
+            n.x = std::stof(tokens[1]);
+            n.y = std::stof(tokens[2]);
+            n.z = std::stof(tokens[3]);
+            normals.push_back(n);
+        }
         else if (tokens[0] == "f" && tokens.size() >= 4)
         {
             std::vector<FaceVertexRef> face;
@@ -94,6 +109,7 @@ LoadedModel LoadOBJ(const std::string& filepath)
                 FaceVertexRef ref;
                 ref.posIndex = ParseIndex(tokens[i], static_cast<int>(positions.size()));
                 ref.texIndex = 0;
+                ref.normalIndex = -1;
                 face.push_back(ref);
             }
 
@@ -117,6 +133,17 @@ LoadedModel LoadOBJ(const std::string& filepath)
                         if (vtIdx < 0) vtIdx = static_cast<int>(texCoords.size()) + vtIdx + 1; // это уточнить
                         face[i - 1].texIndex = vtIdx - 1;
                     }
+
+                    if (secondSlash != std::string::npos)
+                    {
+                        std::string vnStr = tok.substr(secondSlash + 1);
+                        if (!vnStr.empty())
+                        {
+                            int vnIdx = std::stoi(vnStr);
+                            if (vnIdx < 0) vnIdx = static_cast<int>(normals.size()) + vnIdx + 1;
+                            face[i - 1].normalIndex = vnIdx - 1;
+                        }
+                    }
                 }
             }
 
@@ -138,11 +165,22 @@ LoadedModel LoadOBJ(const std::string& filepath)
                 v = texCoords[ref.texIndex].v;
             }
 
+            float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+            if (ref.normalIndex >= 0 && ref.normalIndex < static_cast<int>(normals.size()))
+            {
+                nx = normals[ref.normalIndex].x;
+                ny = normals[ref.normalIndex].y;
+                nz = normals[ref.normalIndex].z;
+            }
+
             result.vertices.push_back(p.x);
             result.vertices.push_back(p.y);
             result.vertices.push_back(p.z);
             result.vertices.push_back(u);
             result.vertices.push_back(v);
+            result.vertices.push_back(nx);
+            result.vertices.push_back(ny);
+            result.vertices.push_back(nz);
         };
 
     for (const auto& face : faces)
@@ -161,11 +199,12 @@ LoadedModel LoadOBJ(const std::string& filepath)
         }
     }
 
-    result.vertexCount = static_cast<unsigned int>(result.vertices.size() / 5);
+    result.vertexCount = static_cast<unsigned int>(result.vertices.size() / 8);
 
     std::cout << "Загружено: " << filepath << std::endl
               << "  Вершин: " << result.vertexCount << std::endl
-              << "  Треугольников: " << result.vertexCount / 3 << std::endl;
+              << "  Треугольников: " << result.vertexCount / 3 << std::endl
+              << "  Нормалей: " << normals.size() << std::endl;
 
     return result;
 }

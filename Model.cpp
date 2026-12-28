@@ -2,6 +2,8 @@
 #include "Model.h"
 #include "ModelLoader.h"
 #include <iostream>
+#include <algorithm>
+#include <limits>
 #include <stb_image.h>
 
 
@@ -22,7 +24,7 @@ static GLuint LoadTexture(const std::string& filepath)
     glGenTextures(1, &textureID);
     glBindTexture(GL_TEXTURE_2D, textureID);
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); // вот это уточнить
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -55,6 +57,29 @@ bool Model::Load(const std::string& objPath, const std::string& texturePath)
         return false;
     }
 
+    constexpr size_t kVertexStride = 8;
+    float minX = std::numeric_limits<float>::max();
+    float minY = std::numeric_limits<float>::max();
+    float minZ = std::numeric_limits<float>::max();
+    float maxX = std::numeric_limits<float>::lowest();
+    float maxY = std::numeric_limits<float>::lowest();
+    float maxZ = std::numeric_limits<float>::lowest();
+    for (size_t i = 0; i + kVertexStride <= loaded.vertices.size(); i += kVertexStride)
+    {
+        minX = std::min(minX, loaded.vertices[i + 0]);
+        minY = std::min(minY, loaded.vertices[i + 1]);
+        minZ = std::min(minZ, loaded.vertices[i + 2]);
+        maxX = std::max(maxX, loaded.vertices[i + 0]);
+        maxY = std::max(maxY, loaded.vertices[i + 1]);
+        maxZ = std::max(maxZ, loaded.vertices[i + 2]);
+    }
+    m_boundsCenter[0] = (minX + maxX) * 0.5f;
+    m_boundsCenter[1] = (minY + maxY) * 0.5f;
+    m_boundsCenter[2] = (minZ + maxZ) * 0.5f;
+    m_boundsSize[0] = maxX - minX;
+    m_boundsSize[1] = maxY - minY;
+    m_boundsSize[2] = maxZ - minZ;
+
     m_texture = LoadTexture(texturePath);
     if (m_texture == 0)
     {
@@ -72,10 +97,12 @@ bool Model::Load(const std::string& objPath, const std::string& texturePath)
                  loaded.vertices.data(),
                  GL_STATIC_DRAW);
 
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(3 * sizeof(float)));
     glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(5 * sizeof(float)));
+    glEnableVertexAttribArray(2);
 
     glBindVertexArray(0);
 

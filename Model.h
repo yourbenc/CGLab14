@@ -18,10 +18,16 @@ public:
 
     unsigned int GetVertexCount() const { return m_vertexCount; }
 
+    // Габариты геометрии в локальных координатах модели (нужны для композиции сцены)
+    const float* GetBoundsCenter() const { return m_boundsCenter; }
+    const float* GetBoundsSize() const { return m_boundsSize; }
+
 private:
     GLuint m_vao = 0;
     GLuint m_vbo = 0;
     GLuint m_texture = 0;
     unsigned int m_vertexCount = 0;
     bool m_loaded = false;
+    float m_boundsCenter[3] = { 0.0f, 0.0f, 0.0f };
+    float m_boundsSize[3] = { 0.0f, 0.0f, 0.0f };
 };

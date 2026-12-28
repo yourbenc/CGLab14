@@ -183,8 +183,11 @@ const char* vertexShaderSource = R"glsl(
 #version 330 core
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aTexCoord;
+layout(location = 2) in vec3 aNormal;
 
 out vec2 vTexCoord;
+out vec3 vNormal;
+out vec3 vWorldPos;
 
 uniform mat4 u_model;
 uniform mat4 u_view;
@@ -192,27 +195,187 @@ uniform mat4 u_projection;
 
 void main()
 {
+    vec4 worldPos = u_model * vec4(aPos, 1.0);
     vTexCoord = aTexCoord;
-    gl_Position = u_projection * u_view * u_model * vec4(aPos, 1.0);
+    vWorldPos = worldPos.xyz;
+    // Uniform scale only: normal can be transformed by mat3(u_model)
+    vNormal = normalize(mat3(u_model) * aNormal);
+    gl_Position = u_projection * u_view * worldPos;
 }
 )glsl";
 
 const char* fragmentShaderSource = R"glsl(
 #version 330 core
 in vec2 vTexCoord;
+in vec3 vNormal;
+in vec3 vWorldPos;
 out vec4 FragColor;
 
 uniform sampler2D u_texture;
 uniform int u_useTexture;
 
+uniform vec3 u_cameraPos;
+
+// Material of the object
+uniform vec3 u_baseColor;
+uniform vec3 u_specularColor;
+uniform float u_shininess;
+// 0 - Phong , 1 - Toon, 2 - third model
+uniform int u_shadingModel;
+
+// Light sources 
+const int MAX_LIGHTS = 8;
+uniform int u_lightCount;
+uniform int u_lightType[MAX_LIGHTS]; // 0 - point, 1 - directional, 2 - spot
+uniform vec3 u_lightPos[MAX_LIGHTS];
+uniform vec3 u_lightDir[MAX_LIGHTS];
+uniform vec3 u_lightColor[MAX_LIGHTS];
+uniform float u_lightIntensity[MAX_LIGHTS];
+uniform float u_lightCosInner[MAX_LIGHTS];
+uniform float u_lightCosOuter[MAX_LIGHTS];
+
+// Direction to light i (L) and attenuation.
+bool computeLight(int i, vec3 worldPos, out vec3 L, out float attenuation)
+{
+    L = vec3(0.0, 1.0, 0.0);
+    attenuation = 1.0;
+
+    if (u_lightType[i] == 1)
+    {
+        L = normalize(-u_lightDir[i]);
+        return true;
+    }
+    return false;
+}
+
+// Phong shading model
+vec3 shadePhong(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
+{
+    float ndotl = max(dot(N, L), 0.0);
+    if (ndotl <= 0.0)
+        return vec3(0.0);
+
+    vec3 R = reflect(-L, N);
+    float spec = pow(max(dot(R, V), 0.0), shininess);
+    return radiance * (albedo * ndotl + specularColor * spec);
+}
+
+vec3 shadeToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
+{
+    return shadePhong(N, V, L, radiance, albedo, specularColor, shininess);
+}
+
+vec3 shadeOther(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
+{
+    return shadePhong(N, V, L, radiance, albedo, specularColor, shininess);
+}
+
+vec3 shadeModel(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, vec3 specularColor, float shininess)
+{
+    if (u_shadingModel == 1)
+        return shadeToon(N, V, L, radiance, albedo, specularColor, shininess);
+    if (u_shadingModel == 2)
+        return shadeOther(N, V, L, radiance, albedo, specularColor, shininess);
+    return shadePhong(N, V, L, radiance, albedo, specularColor, shininess);
+}
+
 void main()
 {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(u_cameraPos - vWorldPos);
+
+    vec3 albedo = u_baseColor;
     if (u_useTexture == 1)
-        FragColor = texture(u_texture, vTexCoord);
-    else
-        FragColor = vec4(0.8, 0.8, 0.8, 1.0);
+        albedo *= texture(u_texture, vTexCoord).rgb;
+
+    vec3 color = albedo * 0.08; // small ambient term
+
+    for (int i = 0; i < u_lightCount; ++i)
+    {
+        vec3 L;
+        float attenuation;
+        if (!computeLight(i, vWorldPos, L, attenuation))
+            continue;
+
+        vec3 radiance = u_lightColor[i] * u_lightIntensity[i] * attenuation;
+        color += shadeModel(N, V, L, radiance, albedo, u_specularColor, u_shininess);
+    }
+
+    FragColor = vec4(color, 1.0);
 }
 )glsl";
+
+constexpr float pi = 3.14159265f;
+
+
+// Часть 1 использует только направленный (type = LightTypeDirectional).
+constexpr int MaxLights = 8;
+constexpr int LightTypePoint = 0;
+constexpr int LightTypeDirectional = 1;
+constexpr int LightTypeSpot = 2;
+
+struct LightSource
+{
+    int type;
+    float position[3];   
+    float direction[3];  
+    float color[3];
+    float intensity;
+    float coneInnerDeg; 
+    float coneOuterDeg;  
+};
+
+static void ApplyLights(GLuint program, const LightSource* lights, int lightCount)
+{
+    const int count = std::min(lightCount, MaxLights);
+
+    int types[MaxLights] = {};
+    float positions[MaxLights][3] = {};
+    float directions[MaxLights][3] = {};
+    float colors[MaxLights][3] = {};
+    float intensities[MaxLights] = {};
+    float cosInner[MaxLights] = {};
+    float cosOuter[MaxLights] = {};
+
+    for (int i = 0; i < count; ++i)
+    {
+        const LightSource& light = lights[i];
+        types[i] = light.type;
+        for (int c = 0; c < 3; ++c)
+        {
+            positions[i][c] = light.position[c];
+            directions[i][c] = light.direction[c];
+            colors[i][c] = light.color[c];
+        }
+        intensities[i] = light.intensity;
+        cosInner[i] = std::cos(light.coneInnerDeg * 0.5f * pi / 180.0f);
+        cosOuter[i] = std::cos(light.coneOuterDeg * 0.5f * pi / 180.0f);
+    }
+
+    GLint loc = glGetUniformLocation(program, "u_lightCount");
+    if (loc != -1) glUniform1i(loc, count);
+
+    loc = glGetUniformLocation(program, "u_lightType[0]");
+    if (loc != -1) glUniform1iv(loc, count, types);
+
+    loc = glGetUniformLocation(program, "u_lightPos[0]");
+    if (loc != -1) glUniform3fv(loc, count, positions[0]);
+
+    loc = glGetUniformLocation(program, "u_lightDir[0]");
+    if (loc != -1) glUniform3fv(loc, count, directions[0]);
+
+    loc = glGetUniformLocation(program, "u_lightColor[0]");
+    if (loc != -1) glUniform3fv(loc, count, colors[0]);
+
+    loc = glGetUniformLocation(program, "u_lightIntensity[0]");
+    if (loc != -1) glUniform1fv(loc, count, intensities);
+
+    loc = glGetUniformLocation(program, "u_lightCosInner[0]");
+    if (loc != -1) glUniform1fv(loc, count, cosInner);
+
+    loc = glGetUniformLocation(program, "u_lightCosOuter[0]");
+    if (loc != -1) glUniform1fv(loc, count, cosOuter);
+}
 
 int main()
 {
@@ -223,7 +386,7 @@ int main()
     settings.minorVersion = 3;
     settings.attributeFlags = sf::ContextSettings::Core;
 
-    sf::Window window(sf::VideoMode({ 800, 600 }, 32), "Solar System",
+    sf::Window window(sf::VideoMode({ 800, 600 }, 32), "CGLab14 - Lighting Scene",
         sf::State::Windowed, settings);
 
     window.setVerticalSyncEnabled(true);
@@ -254,64 +417,71 @@ int main()
 
     GLint u_viewLoc = glGetUniformLocation(shaderProgram, "u_view");
     GLint u_projLoc = glGetUniformLocation(shaderProgram, "u_projection");
+    GLint u_cameraPosLoc = glGetUniformLocation(shaderProgram, "u_cameraPos");
+    GLint u_baseColorLoc = glGetUniformLocation(shaderProgram, "u_baseColor");
+    GLint u_specularColorLoc = glGetUniformLocation(shaderProgram, "u_specularColor");
+    GLint u_shininessLoc = glGetUniformLocation(shaderProgram, "u_shininess");
+    GLint u_shadingModelLoc = glGetUniformLocation(shaderProgram, "u_shadingModel");
 
-    struct SceneModel
+    struct Material
+    {
+        float baseColor[3];
+        float specularColor[3];
+        float shininess;
+    };
+
+    struct SceneObject
     {
         const char* objPath;
         const char* texturePath;
-        float center[3];
+        float position[3];  
+        float rotationY;   
         float scale;
+        Material material;
+        int shadingModel;   // 0 - Phong, 1 - Toon, 2 - третья модель
         Model model;
     };
 
-    // Центры взяты из границ OBJ. Коэффициент Motocompo приводит модели к одному размеру.
-    SceneModel models[] = {
-        { "assets/psx r32.obj", "assets/r32_pixel_art_texture.png", { 0.0f, 0.1942f, 0.4346f }, 1.0f, {} },
-        { "assets/motocompo.obj", "assets/motocompo.png", { 8.1422f, 30.1252f, 0.0f }, 0.091f, {} }
+    SceneObject objects[] = {
+        { "assets/keytruck.obj", "assets/keytruck.png", { -1.45f, 0.0f, -0.90f }, 0.55f, 0.260f,
+            { { 1.0f, 1.0f, 1.0f }, { 0.55f, 0.55f, 0.55f }, 24.0f }, 0, {} },
+        { "assets/motocompo.obj", "assets/motocompo.png", { 1.35f, 0.0f, -0.55f }, 0.65f, 0.033f,
+            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 32.0f }, 0, {} },
+        { "assets/psx r32.obj", "assets/r32_pixel_art_texture.png", { -0.10f, 0.0f, 1.35f }, 1.35f, 0.320f,
+            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 48.0f }, 0, {} }
     };
 
-    for (SceneModel& sceneModel : models)
+    for (SceneObject& object : objects)
     {
-        if (!std::filesystem::exists(sceneModel.texturePath) ||
-            !sceneModel.model.Load(sceneModel.objPath, sceneModel.texturePath))
+        if (!std::filesystem::exists(object.texturePath) ||
+            !object.model.Load(object.objPath, object.texturePath))
         {
-            std::cerr << "Проверьте файлы " << sceneModel.objPath
-                << " и " << sceneModel.texturePath << std::endl;
+            std::cerr << "Проверьте файлы " << object.objPath
+                << " и " << object.texturePath << std::endl;
             glDeleteProgram(shaderProgram);
             return -1;
         }
     }
 
-    constexpr float pi = 3.14159265f;
     constexpr float moveSpeed = 2.5f;
     constexpr float turnSpeed = 1.3f;
-    float eye[3] = { 0.0f, 5.8f, 9.5f };
+    float eye[3] = { 0.0f, 4.2f, 6.9f };
     const float up[3] = { 0.0f, 1.0f, 0.0f };
     float yaw = 0.0f;
     float pitch = -std::atan2(eye[1], eye[2]);
     auto windowSize = window.getSize();
 
-    struct Instance
-    {
-        const SceneModel& sceneModel;
-        float orbitRadius;
-        float orbitPhase;
-        float orbitSpeed;
-        float scale;
-        float spinSpeed;
+  
+    const LightSource lights[] = {
+        { LightTypeDirectional, { 0.0f, 0.0f, 0.0f }, { 0.35f, -1.0f, -0.45f },
+            { 1.0f, 0.98f, 0.92f }, 1.0f, 0.0f, 0.0f }
     };
 
-    const Instance instances[] = {
-        { models[0], 0.00f, 0.0f, 0.00f, 0.26f, 0.55f },
-        { models[0], 1.45f, 0.3f, 0.85f, 0.08f, 1.70f },
-        { models[0], 2.25f, 2.5f, 0.65f, 0.11f, 1.15f },
-        { models[0], 3.10f, 4.7f, 0.50f, 0.09f, 1.50f },
-        { models[0], 4.10f, 3.3f, 0.40f, 0.14f, 0.95f },
-        { models[1], 5.20f, 5.8f, 0.32f, 0.12f, 1.30f }
-    };
+    glUseProgram(shaderProgram);
+    ApplyLights(shaderProgram, lights, static_cast<int>(sizeof(lights) / sizeof(lights[0])));
+    glUseProgram(0);
 
     sf::Clock frameClock;
-    float time = 0.0f;
     bool running = true;
     while (running)
     {
@@ -332,7 +502,6 @@ int main()
             break;
 
         const float deltaTime = std::clamp(frameClock.restart().asSeconds(), 0.0f, 0.1f);
-        time += deltaTime;
         if (windowSize.x == 0 || windowSize.y == 0)
             continue;
 
@@ -378,23 +547,26 @@ int main()
 
         if (u_viewLoc != -1)   glUniformMatrix4fv(u_viewLoc, 1, GL_FALSE, view.data());
         if (u_projLoc != -1)   glUniformMatrix4fv(u_projLoc, 1, GL_FALSE, projection.data());
+        if (u_cameraPosLoc != -1) glUniform3f(u_cameraPosLoc, eye[0], eye[1], eye[2]);
 
-        for (const Instance& instance : instances)
+        for (const SceneObject& object : objects)
         {
-            const SceneModel& sceneModel = instance.sceneModel;
-            const float angle = instance.orbitPhase + instance.orbitSpeed * time;
-            const float x = instance.orbitRadius * std::cos(angle);
-            const float z = instance.orbitRadius * std::sin(angle);
-            const float scale = instance.scale * sceneModel.scale;
+            const Material& material = object.material;
+            glUniform3f(u_baseColorLoc, material.baseColor[0], material.baseColor[1], material.baseColor[2]);
+            glUniform3f(u_specularColorLoc, material.specularColor[0], material.specularColor[1], material.specularColor[2]);
+            glUniform1f(u_shininessLoc, material.shininess);
+            glUniform1i(u_shadingModelLoc, object.shadingModel);
 
-            // Сначала переносим центр модели в начало координат, затем масштабируем и вращаем.
-            Mat4 modelMat = Mat4Translate(x, 0.0f, z);
-            modelMat = Mat4Multiply(modelMat, Mat4RotateY(instance.spinSpeed * time));
-            modelMat = Mat4Multiply(modelMat, Mat4Scale(scale, scale, scale));
-            modelMat = Mat4Multiply(modelMat,
-                Mat4Translate(-sceneModel.center[0], -sceneModel.center[1], -sceneModel.center[2]));
+            const float* center = object.model.GetBoundsCenter();
+            const float* size = object.model.GetBoundsSize();
+            const float centerY = object.position[1] + size[1] * object.scale * 0.5f;
 
-            sceneModel.model.Draw(shaderProgram, modelMat.data());
+            Mat4 modelMat = Mat4Translate(object.position[0], centerY, object.position[2]);
+            modelMat = Mat4Multiply(modelMat, Mat4RotateY(object.rotationY));
+            modelMat = Mat4Multiply(modelMat, Mat4Scale(object.scale, object.scale, object.scale));
+            modelMat = Mat4Multiply(modelMat, Mat4Translate(-center[0], -center[1], -center[2]));
+
+            object.model.Draw(shaderProgram, modelMat.data());
         }
 
         glBindVertexArray(0);
