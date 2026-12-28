@@ -442,13 +442,18 @@ int main()
         Model model;
     };
 
+
     SceneObject objects[] = {
-        { "assets/keytruck.obj", "assets/keytruck.png", { -1.45f, 0.0f, -0.90f }, 0.55f, 0.260f,
+        { "assets/moon.obj", "assets/moon.png", { 0.00f, 0.0f, 0.00f }, 0.00f, 0.550f,
+            { { 1.0f, 1.0f, 1.0f }, { 0.15f, 0.15f, 0.15f }, 8.0f }, 0, {} },
+        { "assets/keytruck.obj", "assets/keytruck.png", { -1.65f, 0.0f, -1.05f }, 0.55f, 0.225f,
             { { 1.0f, 1.0f, 1.0f }, { 0.55f, 0.55f, 0.55f }, 24.0f }, 0, {} },
-        { "assets/motocompo.obj", "assets/motocompo.png", { 1.35f, 0.0f, -0.55f }, 0.65f, 0.033f,
+        { "assets/motocompo.obj", "assets/motocompo.png", { 1.85f, 0.0f, -1.00f }, 0.65f, 0.02f,
             { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 32.0f }, 0, {} },
-        { "assets/psx r32.obj", "assets/r32_pixel_art_texture.png", { -0.10f, 0.0f, 1.35f }, 1.35f, 0.320f,
-            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 48.0f }, 0, {} }
+        { "assets/psx r32.obj", "assets/r32_pixel_art_texture.png", { 0.00f, 0.0f, 2.00f }, 1.35f, 0.40f,
+            { { 1.0f, 1.0f, 1.0f }, { 0.60f, 0.60f, 0.60f }, 48.0f }, 0, {} },
+        { "assets/penguin.obj", "assets/penguin.png", { -0.05f, 1.85f, 0.15f }, 0.000f, 0.600f,
+            { { 1.0f, 1.0f, 1.0f }, { 0.40f, 0.40f, 0.40f }, 24.0f }, 0, {} }
     };
 
     for (SceneObject& object : objects)
